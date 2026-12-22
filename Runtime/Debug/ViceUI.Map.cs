@@ -68,9 +68,7 @@ public partial class ViceUI
         if (me && ms.Id == 0) foreach (var m in data.missions) m_Map.Pins.Add((m.start.P, ViceMap.Mission, 8f));
         if (have && me && GameLoopHud.Goal(ms, out var goal))
         {
-            var route = new Unity.Collections.FixedList128Bytes<float3>();
-            ViceLife.Town.Plan(p, goal, ViceLife.Town.N, ref route);
-            for (int i = 0; i < route.Length; i++) m_Map.Route.Add(route[i]);
+            m_Map.Route.AddRange(m_Gps.Points);     // the radar's GPS line (lane graph, ViceUI.Radar.cs): one router for both views
             if (ms.Id != 0) m_Map.Pins.Add((goal, ViceMap.Mission, 8f));
         }
         m_Map.MarkDirtyRepaint();

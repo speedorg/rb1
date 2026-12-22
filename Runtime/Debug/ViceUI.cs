@@ -16,7 +16,6 @@ public partial class ViceUI : MonoBehaviour
     HudComposition m_Hud;
     HudTextWidget m_Speed, m_Health, m_Wanted, m_Money, m_Objective, m_Packages;
     VisualElement m_Console, m_Cross;
-    ViceRadar m_Radar;
     ViceMap m_Map;
     Label m_Banner;
     float m_BannerUntil;
@@ -62,12 +61,7 @@ public partial class ViceUI : MonoBehaviour
         m_Hud.Mount("health", HudRegions.BottomLeft, 0, m_Health.View);
         m_Wanted = HudBuiltIns.Status();
         m_Hud.Mount("wanted", HudRegions.TopLeft, 0, m_Wanted.View);
-        var map = new VisualElement { pickingMode = PickingMode.Ignore };
-        map.AddToClassList("vice-minimap");
-        map.style.overflow = Overflow.Hidden;
-        m_Radar = new ViceRadar();
-        map.Add(m_Radar);
-        m_Hud.Mount("minimap", HudRegions.TopRight, 0, map);
+        m_Hud.Mount("minimap", HudRegions.TopRight, 0, BuildRadar());   // ViceUI.Radar.cs
         m_Money = HudBuiltIns.Status();
         m_Hud.Mount("money", HudRegions.TopRight, 1, m_Money.View);
         m_Packages = HudBuiltIns.Status();
@@ -186,7 +180,7 @@ public partial class ViceUI : MonoBehaviour
         GameLoopView(have, p);
     }
 
-    /// Money, mission objective, banners and the radar (GameLoop.cs).
+    /// Money, mission objective, banners and the radar (GameLoop.cs, ViceUI.Radar.cs).
     void GameLoopView(bool have, float3 p)
     {
         var w = ViceCamera.ClientWorld();
@@ -221,45 +215,7 @@ public partial class ViceUI : MonoBehaviour
         m_Banner.style.color = fateText != null ? new Color(0.85f, 0.1f, 0.1f) : new Color(1f, 0.85f, 0.3f);
         m_Banner.style.display = Time.time < m_BannerUntil ? DisplayStyle.Flex : DisplayStyle.None;
 
-        // radar
-        m_Radar.Show = have;
-        if (!have) { m_Radar.MarkDirtyRepaint(); return; }
-        m_Radar.Center = p; m_Radar.Heading = ViceCamera.AimYaw; m_Radar.Range = ViceCamera.InCar ? 220f : 140f;
-        m_Radar.Blips.Clear(); m_Radar.Route.Clear();
-        if (w != null)
-        {
-            var em = w.EntityManager;
-            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<PedWalker>(), ComponentType.ReadOnly<Unity.Transforms.LocalTransform>()))
-            {
-                using var pw = q.ToComponentDataArray<PedWalker>(Unity.Collections.Allocator.Temp);
-                using var px = q.ToComponentDataArray<Unity.Transforms.LocalTransform>(Unity.Collections.Allocator.Temp);
-                for (int i = 0; i < pw.Length; i++)
-                    if (pw[i].Look == ViceLife.LifeKinds.LookCop) m_Radar.Blips.Add((px[i].Position, new Color(0.3f, 0.5f, 1f), 3f, false));
-                    else if (pw[i].Look == ViceLife.LifeKinds.LookGang) m_Radar.Blips.Add((px[i].Position, new Color(0.9f, 0.25f, 0.25f), 2.5f, false));
-            }
-            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<ViceCar>(), ComponentType.ReadOnly<Unity.Transforms.LocalTransform>()))
-            {
-                using var cars = q.ToComponentDataArray<ViceCar>(Unity.Collections.Allocator.Temp);
-                using var cx = q.ToComponentDataArray<Unity.Transforms.LocalTransform>(Unity.Collections.Allocator.Temp);
-                bool flash = ((int)(Time.time * 4f) & 1) == 0;
-                for (int i = 0; i < cars.Length; i++)
-                    if (cars[i].Color == GameLoopRules.PoliceColor) m_Radar.Blips.Add((cx[i].Position, flash ? new Color(1f, 0.2f, 0.2f) : new Color(0.3f, 0.5f, 1f), 4.5f, false));
-            }
-            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<CashPickup>(), ComponentType.ReadOnly<Unity.Transforms.LocalTransform>()))
-            {
-                using var cx = q.ToComponentDataArray<Unity.Transforms.LocalTransform>(Unity.Collections.Allocator.Temp);
-                foreach (var x in cx) m_Radar.Blips.Add((x.Position, new Color(0.3f, 0.9f, 0.35f), 2.5f, false));
-            }
-        }
-        if (me && ms.Id == 0) foreach (var m in data.missions) m_Radar.Blips.Add((m.start.P, new Color(1f, 0.85f, 0.1f), 5f, true));
-        if (me && GameLoopHud.Goal(ms, out var goal))
-        {
-            var route = new Unity.Collections.FixedList128Bytes<float3>();
-            ViceLife.Town.Plan(p, goal, ViceLife.Town.N, ref route);
-            for (int i = 0; i < route.Length; i++) m_Radar.Route.Add(route[i]);
-            m_Radar.Blips.Add((goal, ms.Id != 0 ? new Color(1f, 0.85f, 0.1f) : new Color(0.85f, 0.3f, 0.85f), 5f, true));
-        }
-        m_Radar.MarkDirtyRepaint();
+        FeedRadar(have, p, w, me, ms, data);                                 // ViceUI.Radar.cs
     }
 
     /// The equipped magazine and reserve of the local player: "  9/12  36", or "  RELOAD" (AmmoRules.GunLine, #16).
