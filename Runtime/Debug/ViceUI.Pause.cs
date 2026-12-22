@@ -89,6 +89,7 @@ public partial class ViceUI
     public void Escape()
     {
         if (ConsoleOpen) { SetConsole(false); return; }
+        if (ShopOpen) { SetShop(false); return; }
         if (MapOpen) { SetMap(false); return; }
         if (SettingsOpen) { ShowSettings(false); return; }
         SetPause(!PauseOpen);
@@ -153,7 +154,7 @@ public partial class ViceUI
     /// Local input and the cursor: free while the console or the pause panel is open.
     void ApplyInputBlock()
     {
-        bool block = ConsoleOpen || PauseOpen || MapOpen;
+        bool block = ConsoleOpen || PauseOpen || MapOpen || ShopOpen;
         ClientInputSystem.Suppressed = block;
         UnityEngine.Cursor.lockState = block ? CursorLockMode.None : CursorLockMode.Locked;
         UnityEngine.Cursor.visible = block;

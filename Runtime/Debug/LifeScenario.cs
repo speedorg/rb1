@@ -12,8 +12,9 @@ using UnityEngine;
 using ViceLife;
 
 /// Headless Life scenario (-vice-test life: in-process server + 1 client, no bot). BS Brain budget 60 on the Vice town:
-/// the player commits fights in view of pedestrians (witnesses -> heat -> stars on the client HUD), the beat cop chases and
-/// takes the player down with the real melee, the player walks into the gang's block (5 slots, 2 attack tokens, real melee
+/// the player punches a pedestrian in view of others with its own fists (client CharInput Attack presses -> the real melee ->
+/// witnesses -> heat -> stars on the client HUD), the police answer (beat cop, dispatched foot cops, a patrol car with its
+/// siren that other drivers pull over for) and a cop's landed hit busts the player (police station respawn), the player walks into the gang's block (5 slots, 2 attack tokens, real melee
 /// hits), then leaves town while the detective works the case file. NPC drivers on promoted cars run the Driver brain
 /// through the car autopilot all along. Writes one JSON line (ViceArgs.Out) and quits.
 [WorldSystemFilter(WorldSystemFilterFlags.ServerSimulation)]
@@ -30,7 +31,11 @@ public partial class LifeScenarioSystem : SystemBase
     float m_MaxStars;
     float m_CopMin = 1e9f, m_DetStartDist = -1, m_DetMinArea = 1e9f, m_DetAreaStart = -1;
     float3 m_DetStart;
-    int m_CrimeN; float m_NextCrime;
+    // the crime: the player's own fists on a pedestrian (Attack presses through the client input path)
+    Entity m_Victim; int m_Presses, m_PressTick, m_NidPlayer; float2 m_SentMove; int m_SentAttack = -1;
+    // wanted -> chase: nearest patrol car with its siren on / foot cop to the player, drivers pulled over near a siren
+    float m_PatrolMin = 1e9f, m_FootCopMin = 1e9f, m_PullOverDist = 1e9f;
+    readonly HashSet<Entity> m_PulledOver = new();
     double m_BrainMs, m_PerceptionMs, m_TotalMs;
     readonly HashSet<int> m_GangAttackers = new();
     int m_Hits0;
@@ -51,12 +56,15 @@ public partial class LifeScenarioSystem : SystemBase
         float t = UnityEngine.Time.realtimeSinceStartup - m_Start - ViceArgs.Warmup;
         if (t < 0) return;
         Entity player = Entity.Null;
-        foreach (var (_, e) in SystemAPI.Query<RefRO<PlayerTag>>().WithEntityAccess()) player = e;
+        int low = int.MaxValue;   // player 1 (lowest NetworkId) acts; with -vice-clients 2 the other client watches
+        foreach (var (own, e) in SystemAPI.Query<RefRO<GhostOwner>>().WithAll<PlayerTag>().WithEntityAccess())
+            if (own.ValueRO.NetworkId < low) { low = own.ValueRO.NetworkId; player = e; }
         if (player == Entity.Null || !em.HasComponent<Pid>(player)) return;
+        m_NidPlayer = low;
         var single = SystemAPI.GetSingletonEntity<SimClock>();
         var clock = em.GetComponentData<SimClock>(single);
 
-        int phase = t < 45 ? 0 : t < 80 ? 1 : 2;
+        int phase = t < PhaseGang ? 0 : t < PhaseAway ? 1 : 2;
         if (phase != m_Phase)
         {
             if (m_Phase < 0) em.SetComponentData(single, new Profile());   // cost counters from t = 0
@@ -68,13 +76,12 @@ public partial class LifeScenarioSystem : SystemBase
             if (phase == 0 && em.Exists(LifeBootSystem.Detective)) m_DetStart = em.GetComponentData<LocalTransform>(LifeBootSystem.Detective).Position;
         }
 
-        // the crime: fights in view of the spawn block's pedestrians (3 incidents, 1.5 s apart, from t = 15 s)
-        if (phase == 0 && t > 15 && m_CrimeN < 3 && t >= m_NextCrime)
-        {
-            LifeOutSystem.Commit(em, player, NoiseKind.Fight, 18f);
-            m_CrimeN++; m_NextCrime = t + 1.5f;
-            Debug.Log($"[Vice] LIFE crime {m_CrimeN} at t={t:0.0}");
-        }
+        // the crime: from t = 8 s the player runs up to a pedestrian that other pedestrians can see and punches it until
+        // 3 hits landed (the client's CharInput Attack, the real melee; LifeOutSystem turns the hits into the crime)
+        uint tick = SystemAPI.GetSingleton<NetworkTime>().ServerTick.TickIndexForValidTick;
+        if (phase == 0 && t > 8) Punch(em, player, tick);
+        else Want(float2.zero);
+        SendWant();
 
         // ---- samples every frame
         m_Frames++;
@@ -87,6 +94,7 @@ public partial class LifeScenarioSystem : SystemBase
             if (phase == 0 && t > 15) { float d = math.distance(cp.xz, pp.xz); m_CopMin = math.min(m_CopMin, d); if (d < 3f) m_CopNear++; }
             if (em.GetComponentData<BrainSlot>(LifeBootSystem.Cop).StateTag != 0) m_CopTags++;
         }
+        if (phase == 0) Chase(em, pp, t);
         if (m_Frames % 30 == 0)
         {
             // pedestrians walking their pavement lane stay on it; count brains that left the lane (fleeing, reporting, looking)
@@ -120,7 +128,100 @@ public partial class LifeScenarioSystem : SystemBase
         m_BrainMs = prof.BrainMs; m_PerceptionMs = prof.PerceptionMs;
         m_TotalMs = prof.GridMs + prof.PerceptionMs + prof.HearingMs + prof.PromoteMs + prof.BrainMs + prof.ActionMs + prof.DataMs;
 
-        if (t > 115) Finish(em, single, player);
+        if (t > PhaseEnd) Finish(em, single, player);
+    }
+
+    const float PhaseGang = 45, PhaseAway = 80, PhaseEnd = 115;
+
+    /// Server director of the player's fists: walk at the victim (world XZ move), stop in reach and press Attack.
+    void Punch(EntityManager em, Entity player, uint tick)
+    {
+        var pp = em.GetComponentData<LocalTransform>(player).Position;
+        if (LifeOutSystem.PlayerLanded >= 3 || em.GetComponentData<PlayerSeat>(player).Car != Entity.Null || em.GetComponentData<PlayerFate>(player).Kind != 0) { Want(float2.zero); return; }
+        if (m_Victim == Entity.Null || !em.Exists(m_Victim) || em.GetComponentData<MeleeBody>(m_Victim).Dead != 0) m_Victim = PickVictim(em, pp);
+        if (m_Victim == Entity.Null) { Want(float2.zero); return; }
+        var vp = em.GetComponentData<LocalTransform>(m_Victim).Position;
+        var d = (vp - pp).xz; float dist = math.length(d);
+        if (dist > 1.1f) { Want(d / dist, dist > 4f); return; }
+        Want(float2.zero);
+        if (em.GetComponentData<MeleeActor>(player).Move == 0 && tick - (uint)m_PressTick > 24)
+        {
+            // the player faces its last move (toward the victim); the press goes out as the client's CharInput Attack
+            m_Presses++; m_PressTick = (int)tick;
+            Debug.Log($"[Vice] LIFE punch {m_Presses} at {dist:0.0} m, t={UnityEngine.Time.realtimeSinceStartup - m_Start - ViceArgs.Warmup:0.0} (landed so far {LifeOutSystem.PlayerLanded})");
+        }
+    }
+
+    /// A pedestrian (not a Life NPC) within 60 m with the most other pedestrians within 20 m of it (witnesses), away from the
+    /// beat cop (a cop in arm's reach busts the player before any patrol car is on its way).
+    Entity PickVictim(EntityManager em, float3 pp)
+    {
+        var peds = new List<(Entity e, float3 p)>();
+        foreach (var (xf, body, e) in SystemAPI.Query<RefRO<LocalTransform>, RefRO<MeleeBody>>().WithAll<PedWalker, Pid>().WithNone<LifeNpc, PlayerTag>().WithEntityAccess())
+            if (body.ValueRO.Dead == 0) peds.Add((e, xf.ValueRO.Position));
+        Entity best = Entity.Null; float bs = float.MinValue;
+        bool cop = em.Exists(LifeBootSystem.Cop); float3 cp = cop ? em.GetComponentData<LocalTransform>(LifeBootSystem.Cop).Position : default;
+        foreach (var (e, p) in peds)
+        {
+            float d = math.distance(p.xz, pp.xz);
+            if (d > 60f || (cop && math.distance(p.xz, cp.xz) < 40f)) continue;
+            int near = 0; foreach (var (o, q) in peds) if (o != e && math.distance(p.xz, q.xz) < 20f) near++;
+            float score = near * 10f - d;
+            if (score > bs) { bs = score; best = e; }
+        }
+        if (best != Entity.Null) Debug.Log($"[Vice] LIFE victim {best} {math.distance(em.GetComponentData<LocalTransform>(best).Position.xz, pp.xz):0.0} m away, {peds.Count} pedestrians");
+        return best;
+    }
+
+    void Want(float2 move, bool sprint = false) { m_SentMove = move; m_SentSprint = (byte)(sprint ? 1 : 0); }
+    byte m_SentSprint, m_LastSprint = 255;
+
+    /// The wanted input to the player's client (MeleeWantRpc, applied by MeleeScenarioInputSystem) when it changes.
+    float2 m_LastMove = new(float.NaN, 0);
+    void SendWant()
+    {
+        if (math.all(m_SentMove == m_LastMove) && m_SentAttack == m_Presses && m_SentSprint == m_LastSprint) return;
+        var em = EntityManager;
+        Entity conn = Entity.Null;
+        foreach (var (nid, c) in SystemAPI.Query<RefRO<NetworkId>>().WithAll<NetworkStreamInGame>().WithEntityAccess())
+            if (nid.ValueRO.Value == m_NidPlayer) { conn = c; break; }   // the acting player's client
+        if (conn == Entity.Null) return;
+        var r = em.CreateEntity();
+        em.AddComponentData(r, new MeleeWantRpc { Move = m_SentMove, Sprint = m_SentSprint, Attack = m_Presses });
+        em.AddComponentData(r, new SendRpcCommandRequest { TargetConnection = conn });
+        m_LastMove = m_SentMove; m_SentAttack = m_Presses; m_LastSprint = m_SentSprint;
+    }
+
+    /// Wanted -> chase samples: the nearest patrol car with its siren on and foot cop to the player; other drivers whose
+    /// car is within 30 m of a siren and whose brain ordered the car to pull over.
+    void Chase(EntityManager em, float3 pp, float t)
+    {
+        bool car0 = m_PatrolMin < 15f, foot0 = m_FootCopMin < 3f, pull0 = m_PulledOver.Count > 0;
+        foreach (var kv in PoliceDispatchSystem.Cars)
+        {
+            var car = kv.Key;
+            if (!em.Exists(car) || !em.HasComponent<ViceLife.Car>(car) || em.GetComponentData<ViceLife.Car>(car).Siren == 0) continue;
+            var cp = em.GetComponentData<LocalTransform>(car).Position;
+            m_PatrolMin = math.min(m_PatrolMin, math.distance(cp.xz, pp.xz));
+            foreach (var (drv, e) in SystemAPI.Query<RefRO<DriverOf>>().WithEntityAccess())
+            {
+                var other = drv.ValueRO.Car;
+                if (other == car || PoliceDispatchSystem.Cars.ContainsKey(other) || !em.Exists(other) || !em.HasComponent<AutoPilot>(other)) continue;
+                float d = math.distance(em.GetComponentData<LocalTransform>(other).Position.xz, cp.xz);
+                if (d < 30f && em.GetComponentData<AutoPilot>(other).Order == (byte)DriveMode.PullOver) { m_PulledOver.Add(e); m_PullOverDist = math.min(m_PullOverDist, d); }
+            }
+        }
+        foreach (var cop in PoliceDispatchSystem.Cops) FootCop(em, cop, pp);
+        FootCop(em, LifeBootSystem.Cop, pp);
+        if (!car0 && m_PatrolMin < 15f) Debug.Log($"[Vice] LIFE patrol car {m_PatrolMin:0.0} m from the player at t={t:0.0}");
+        if (!foot0 && m_FootCopMin < 3f) Debug.Log($"[Vice] LIFE foot cop {m_FootCopMin:0.0} m from the player at t={t:0.0}");
+        if (!pull0 && m_PulledOver.Count > 0) Debug.Log($"[Vice] LIFE a driver pulls over {m_PullOverDist:0.0} m from a siren at t={t:0.0}");
+    }
+
+    void FootCop(EntityManager em, Entity cop, float3 pp)
+    {
+        if (cop == Entity.Null || !em.Exists(cop) || !em.HasComponent<LocalTransform>(cop)) return;
+        m_FootCopMin = math.min(m_FootCopMin, math.distance(em.GetComponentData<LocalTransform>(cop).Position.xz, pp.xz));
     }
 
     static float AreaDist(EntityManager em, Entity single, float3 p)
@@ -166,6 +267,8 @@ public partial class LifeScenarioSystem : SystemBase
             ("gang_melee", m_GangAttackers.Count >= 2 && LifeOutSystem.GroupLanded >= 1, $"{m_GangAttackers.Count} attackers, {LifeOutSystem.GroupLanded} gang hits landed; all NPC presses {LifeAttackSystem.Presses}, landed {LifeAttackSystem.Landed}"),
             ("detective_works_case", areas > 0 && detMoved > 15f && m_DetMinArea < 30f, $"{detMoved:0} m, area {m_DetAreaStart:0}->{m_DetMinArea:0} m"),
             ("drivers", LifeBootSystem.Drivers >= 10 && m_PromotedDrivers > 0, $"{LifeBootSystem.Drivers} drivers, {LifeOutSystem.DriveOrders} orders, {LifeOutSystem.DriveAcks} acks"),
+            ("wanted_chase", LifeOutSystem.PlayerLanded >= 3 && stars >= 1 && m_MaxStarsClient >= 1 && m_PatrolMin < 15f && m_FootCopMin < 3f && m_PulledOver.Count >= 1 && GameLoopRules.Busts >= 1,
+                $"{LifeOutSystem.PlayerLanded} hits landed ({m_Presses} presses), stars {stars:0}/{m_MaxStarsClient} server/client, patrol car {m_PatrolMin:0.0} m, foot cop {m_FootCopMin:0.0} m, {m_PulledOver.Count} pulled over (nearest {m_PullOverDist:0.0} m from a siren), {GameLoopRules.Busts} busts"),
             ("police_foot", PoliceDispatchSystem.FootSpawned >= 1, $"{PoliceDispatchSystem.FootSpawned} spawned (max alive {PoliceDispatchSystem.MaxCopsAlive}), {PoliceDispatchSystem.BailOuts} bailed out, {PoliceDispatchSystem.Calls} calls, {GameLoopRules.Busts} busts"),
             ("police_car", PoliceDispatchSystem.CarsMade >= 1 && m_PoliceBusy > 0, $"{PoliceDispatchSystem.CarsMade} cars (max {PoliceDispatchSystem.MaxCarsAlive}), busy samples {m_PoliceBusy}, siren heard {m_SirenHeard}"),
             ("life_ms_per_frame", perFrame < 4.0, perFrame.ToString("0.00", ci)),

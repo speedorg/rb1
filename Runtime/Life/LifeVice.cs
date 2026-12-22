@@ -81,7 +81,7 @@ namespace ViceLife
             MeleeHitSystem.Record = true; MeleeHitSystem.Recent.Clear();
             Gang.Clear(); Cop = Detective = Entity.Null; Drivers = 0;
             LifeAttackSystem.Presses = LifeAttackSystem.Acks = LifeAttackSystem.Landed = 0;
-            LifeOutSystem.Crimes = LifeOutSystem.DriveOrders = LifeOutSystem.DriveAcks = LifeOutSystem.GroupLanded = 0;
+            LifeOutSystem.Crimes = LifeOutSystem.DriveOrders = LifeOutSystem.DriveAcks = LifeOutSystem.GroupLanded = LifeOutSystem.PlayerLanded = 0;
         }
 
         protected override void OnUpdate()
@@ -469,7 +469,7 @@ namespace ViceLife
     public partial class LifeOutSystem : SystemBase
     {
         [AutoStaticsCleanup]
-        public static int Crimes, DriveOrders, DriveAcks, GroupLanded;
+        public static int Crimes, DriveOrders, DriveAcks, GroupLanded, PlayerLanded;   // PlayerLanded: melee hits a player landed
         protected override void OnCreate() { if (!LifeBootSystem.Active) Enabled = false; RequireForUpdate<SimClock>(); }
 
         protected override void OnUpdate()
@@ -520,6 +520,7 @@ namespace ViceLife
                     bool police = em.HasComponent<Actor>(att) && em.GetComponentData<Actor>(att).Faction == 1;
                     bool landed = result == MeleeResult.Hit || result == MeleeResult.GuardBreak;
                     if (landed && em.HasComponent<GroupMember>(att)) GroupLanded++;
+                    if (landed && em.HasComponent<PlayerTag>(att)) PlayerLanded++;
                     if (!police && em.HasComponent<CrimeFlag>(att)) { em.SetComponentData(att, new CrimeFlag { LastT = clock.T, What = 2 }); Crimes++; }
                     if (police && landed && em.Exists(vic)) GameLoopRules.PoliceHit(em, vic, SystemAPI.GetSingleton<NetworkTime>().ServerTick.TickIndexForValidTick);   // GTA busted
                     int src = em.HasComponent<Pid>(att) ? em.GetComponentData<Pid>(att).Value : 0;

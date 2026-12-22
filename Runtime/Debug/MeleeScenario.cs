@@ -53,7 +53,7 @@ public partial class MeleeScenarioInputSystem : SystemBase
     MeleeScenario.Want m_Done, m_Want;
     bool m_Have;
 
-    protected override void OnCreate() { if (!MeleeScenario.Active || World.IsServer()) Enabled = false; }
+    protected override void OnCreate() { if (!(MeleeScenario.Active || LifeScenarioSystem.Active) || World.IsServer()) Enabled = false; }   // the Life scenario's player fists use it too
 
     protected override void OnUpdate()
     {

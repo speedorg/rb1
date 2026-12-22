@@ -21,7 +21,7 @@ public partial class ViceUI
     /// Game input and the cursor: blocked / free while the console, the map or the pause panel is open.
     void SyncInputBlock()
     {
-        bool block = ConsoleOpen || MapOpen || PauseOpen;
+        bool block = ConsoleOpen || MapOpen || PauseOpen || ShopOpen;
         ClientInputSystem.Suppressed = block;
         UnityEngine.Cursor.lockState = block ? CursorLockMode.None : CursorLockMode.Locked;
         UnityEngine.Cursor.visible = block;
@@ -30,7 +30,7 @@ public partial class ViceUI
     void UpdateMapInput(Keyboard kb)
     {
         bool consoleWas = m_ConsoleWas; m_ConsoleWas = ConsoleOpen;
-        if (ConsoleOpen || consoleWas) return;        // the console's text field owns the keyboard (and its closing Esc)
+        if (ConsoleOpen || consoleWas || ShopOpen) return;   // the shop list (#22) and the console's text field owns the keyboard (and its closing Esc)
         var g = Gamepad.current;
         bool toggle = (kb != null && kb.mKey.wasPressedThisFrame) || (g != null && g.selectButton.wasPressedThisFrame);
         bool close = (kb != null && kb.escapeKey.wasPressedThisFrame) || (g != null && g.buttonEast.wasPressedThisFrame);

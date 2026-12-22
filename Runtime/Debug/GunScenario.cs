@@ -139,6 +139,8 @@ public partial class GunScenarioSystem : SystemBase
         "hidden_package",
         "car_model",
         "ammo_pickup",
+        "pay_spray",
+        "gun_shop",
     };   // one beat per line: tickets add lines, never edit one shared line
     readonly List<(string name, string result, string note)> m_Out = new();
     readonly Dictionary<int, GunWantRpc> m_Want = new(), m_Sent = new();
@@ -909,6 +911,128 @@ public partial class GunScenarioSystem : SystemBase
                         bool ok = m_Res0 == 0 && res == 60 && m_Near0 == 1 && nearNow == 0 && AmmoRules.Taken == m_Taken0 + 1 && gA.Slot == GunSlot.Rifle && shows;
                         var g1 = gA; g1.SetReserve(GunSlot.Rifle, AmmoRules.TestReserve); em.SetComponentData(A, g1);   // the test loadout back
                         Close(ok, $"rifle reserve {m_Res0} -> {res}, pickups near A {m_Near0} -> {nearNow}, taken {AmmoRules.Taken - m_Taken0}, A's gun line [{line}], A at {at}");
+                    }
+                }
+                break;
+            }
+            case "pay_spray":          // #23: A drives a damaged car (health 20 %) with 2 stars and $500, no cops, into the lab's spray
+            {                          // marker and stops 2 s: stars 0, cash 400, car health 100 % (SpraySystem, the server rule)
+                var pd = GameLoopData.Get;
+                if (m_Step == 0)
+                {
+                    Place(8f); AimAt(GunSlot.Fists, 0, 0);
+                    m_SprayAt = float3.zero; float sd = 1e9f;
+                    foreach (var sp in pd.sprays) if (CityLayout.InLab(sp.P) && math.distance(sp.P.xz, m_Base.xz) < sd) { sd = math.distance(sp.P.xz, m_Base.xz); m_SprayAt = sp.P; }
+                    if (sd > 1e8f) { Close(false, $"no spray marker in the lab ({pd.sprays.Length} markers)"); break; }
+                    float bd = 1e9f; m_Car = Entity.Null;
+                    foreach (var (cx, vc, ce) in SystemAPI.Query<RefRO<LocalTransform>, RefRO<ViceCar>>().WithEntityAccess())
+                    {
+                        if (vc.ValueRO.Driver != Entity.Null || vc.ValueRO.Passenger != Entity.Null || CarWreck.Seats(em, ce) != 2 || em.HasComponent<AutoPilot>(ce)) continue;
+                        float d = math.distance(cx.ValueRO.Position, m_Base);
+                        if (d < bd) { bd = d; m_Car = ce; }
+                    }
+                    if (m_Car == Entity.Null) { Close(false, "no free car"); break; }
+                    var start = new float3(m_SprayAt.x, 0.16f + Lanes.CarRide, m_SprayAt.z - 12f);   // 12 m short of the marker, facing it (+z)
+                    em.SetComponentData(m_Car, LocalTransform.FromPositionRotation(start, quaternion.identity));
+                    em.SetComponentData(m_Car, new Unity.Physics.PhysicsVelocity());
+                    var ch = CarHealth.New; ch.Health = CarWreck.Row.health * 0.2f; ch.State = CarFire.Smoking; em.SetComponentData(m_Car, ch);
+                    em.SetComponentData(A, new Cash { Value = 500 });
+                    em.SetComponentData(A, new Wanted { Stars = 2 });   // the charnet run has no Life layer: no cops, the stars set directly
+                    m_SpraySeq0 = em.GetComponentData<SprayState>(A).Seq; m_Sprays0 = SprayRules.Sprays;
+                    Teleport(A, start + new float3(-3f, 0.2f - Lanes.CarRide, -1f), new float3(0, 0, 1));
+                    Step(tick);
+                }
+                else if (m_Step == 1 && t > 45) { var w = m_Want[m_NidA]; w.Interacts++; m_Want[m_NidA] = w; Step(tick); }
+                else if (m_Step == 2 && t > 175)
+                {
+                    if (em.GetComponentData<ViceCar>(m_Car).Driver != A) { Close(false, $"A never got in (seated {em.GetComponentData<ThirdPersonCharacterControl>(A).Seated})"); break; }
+                    m_Note = $"in: stars {em.GetComponentData<Wanted>(A).Stars} cash {em.GetComponentData<Cash>(A).Value} health {em.GetComponentData<CarHealth>(m_Car).Health:0}";
+                    var w = m_Want[m_NidA]; w.Throttle = 0.4f; w.Steer = 0; m_Want[m_NidA] = w; Step(tick);
+                }
+                else if (m_Step >= 3)
+                {
+                    var cp = em.GetComponentData<LocalTransform>(m_Car).Position;
+                    float v = math.length(em.GetComponentData<Unity.Physics.PhysicsVelocity>(m_Car).Linear), dz = cp.z - m_SprayAt.z;
+                    if (m_Step == 3 && (dz > -3f || t > 600)) { m_Note += $"; brake at {dz:0.0} m, {v:0.0} m/s"; var w = m_Want[m_NidA]; w.Throttle = -1; m_Want[m_NidA] = w; Step(tick); }
+                    else if (m_Step == 4 && (v < 0.3f || t > 240)) { m_Note += $"; stopped {math.distance(cp.xz, m_SprayAt.xz):0.0} m from the marker"; var w = m_Want[m_NidA]; w.Throttle = 0; m_Want[m_NidA] = w; Step(tick); }
+                    else if (m_Step == 5)
+                    {
+                        var sp = em.GetComponentData<SprayState>(A);
+                        if ((sp.Seq != m_SpraySeq0 && t > 30 && Ladder3.PlayerCompared > 150) || t > 1500)
+                        {
+                            int stars = em.GetComponentData<Wanted>(A).Stars, cash = em.GetComponentData<Cash>(A).Value;
+                            float hp = em.GetComponentData<CarHealth>(m_Car).Health / CarWreck.Row.health * 100f;
+                            bool ok = sp.Result == SprayResult.Done && stars == 0 && cash == 400 && math.abs(hp - 100f) < 0.01f && SprayRules.Sprays == m_Sprays0 + 1;
+                            m_Note += $"; spray result {sp.Result} after {t} ticks: stars {stars}, cash {cash}, car health {hp:0} %, sprays {SprayRules.Sprays - m_Sprays0}";
+                            em.SetComponentData(A, new Wanted()); em.SetComponentData(A, new Cash());
+                            var w = m_Want[m_NidA]; w.Throttle = 0; w.Interacts++; m_Want[m_NidA] = w;   // A gets out
+                            m_SprayOk = ok; Step(tick);
+                        }
+                    }
+                    else if (m_Step == 6 && ((em.GetComponentData<ViceCar>(m_Car).Driver != A && t > 30) || t > 600))
+                    {   // the next beat's Place cannot move a seated A (it rides the car): close once A is out
+                        bool outOk = em.GetComponentData<ViceCar>(m_Car).Driver != A;
+                        Close(m_SprayOk && outOk, m_Note + (outOk ? "; A got out" : "; A still in the car"));
+                    }
+                }
+                break;
+            }
+            case "gun_shop":           // #22: A with 1000 cash and rifle reserve 0, a shop marker 1.5 m to A's side; A's client UI presses F,
+            {                          // Down to rifle ammo and Enter on a virtual keyboard (ShopPokeRpc -> ViceUI.ShopPokeKeys -> ShopKeys ->
+                var sd = GameLoopData.Get; // one ShopBuyRpc), then Esc: the server's cash 900 and rifle reserve 60, A's client ghost shows both + "Bought"
+                if (m_Step == 0)
+                {
+                    Place(8f); AimAt(GunSlot.Rifle, 0, 0);
+                    m_ShopItem = System.Array.FindIndex(sd.shopItems, it => it.kind == "ammo" && it.slot == GunSlot.Rifle);
+                    if (m_ShopItem < 0) { Close(false, "no rifle ammo in gameloop.json shopItems"); break; }
+                    em.SetComponentData(A, new Cash { Value = 1000 });
+                    var g0 = em.GetComponentData<Gun>(A); g0.SetReserve(GunSlot.Rifle, 0); em.SetComponentData(A, g0);
+                    m_Sold0 = ShopRules.Sold; m_Opens0 = ViceUI.ShopOpens; m_Buys0 = ViceUI.ShopBuys; ViceUI.ShopPokeResult = "";
+                    var side = new float3(m_Fwd.z, 0, -m_Fwd.x);
+                    m_Shop = ShopRules.Spawn(em, SystemAPI.GetSingleton<GamePrefabs>().Shop, m_Base + side * 1.5f, -1);
+                    Step(tick);
+                }
+                else if (m_Step == 1 && t > 60)   // the marker has reached A's client
+                {
+                    Entity connA = Entity.Null;
+                    foreach (var (nid, conn) in SystemAPI.Query<RefRO<NetworkId>>().WithAll<NetworkStreamInGame>().WithEntityAccess())
+                        if (nid.ValueRO.Value == m_NidA) connA = conn;
+                    if (connA == Entity.Null) { Close(false, "no connection for A"); break; }
+                    var r = em.CreateEntity();   // outside the query loop: a structural change
+                    em.AddComponentData(r, new ShopPokeRpc { Item = m_ShopItem });
+                    em.AddComponentData(r, new SendRpcCommandRequest { TargetConnection = connA });
+                    Step(tick);
+                }
+                else if (m_Step == 2)
+                {
+                    if ((ShopRules.Sold != m_Sold0 && ViceUI.ShopPokeResult != "") || t > 600) Step(tick);   // bought and the list closed
+                }
+                else if (m_Step == 3)
+                {
+                    int cCash = -1, cRes = -1; string msg = null; int sent = -1;
+                    foreach (var w in World.All)
+                    {
+                        if (!w.IsCreated || !w.IsClient()) continue;
+                        using var q = w.EntityManager.CreateEntityQuery(ComponentType.ReadOnly<GhostOwner>(), ComponentType.ReadOnly<Gun>(), ComponentType.ReadOnly<Cash>(), ComponentType.ReadOnly<GhostOwnerIsLocal>());
+                        using var o = q.ToComponentDataArray<GhostOwner>(Allocator.Temp);
+                        if (o.Length == 0 || o[0].NetworkId != m_NidA) continue;
+                        using var gs = q.ToComponentDataArray<Gun>(Allocator.Temp);
+                        using var cs = q.ToComponentDataArray<Cash>(Allocator.Temp);
+                        cCash = cs[0].Value; cRes = gs[0].Reserve(GunSlot.Rifle);
+                        var sys = w.GetExistingSystemManaged<ShopClientSystem>();
+                        if (sys != null) { msg = sys.Message; sent = sys.Sent; }
+                        break;
+                    }
+                    bool client = cCash == 900 && cRes == 60 && msg == "Bought Rifle ammo";
+                    if ((client && t > 30 && Ladder3.PlayerCompared > 150) || t > 1500)   // the run gate wants >100 player compares
+                    {
+                        int cash = em.GetComponentData<Cash>(A).Value, res = em.GetComponentData<Gun>(A).Reserve(GunSlot.Rifle);
+                        int opens = ViceUI.ShopOpens - m_Opens0, buys = ViceUI.ShopBuys - m_Buys0;
+                        bool keys = ViceUI.ShopPokeResult == "ok" && opens == 1 && buys == 1 && !ViceUI.ShopOpen;   // through the list's own keys
+                        bool ok = cash == 900 && res == 60 && ShopRules.Sold == m_Sold0 + 1 && client && sent == 1 && keys;
+                        var g1 = em.GetComponentData<Gun>(A); g1.SetReserve(GunSlot.Rifle, AmmoRules.TestReserve); em.SetComponentData(A, g1);   // the test loadout back
+                        if (em.Exists(m_Shop)) em.DestroyEntity(m_Shop);
+                        Close(ok, $"server cash 1000 -> {cash}, rifle reserve 0 -> {res}, sold {ShopRules.Sold - m_Sold0}; A's client cash {cCash} reserve {cRes} reply [{msg}] requests sent {sent}; keys [{ViceUI.ShopPokeTrace.Trim()}] -> {ViceUI.ShopPokeResult}, list opened {opens} bought {buys}");
                     }
                 }
                 break;
@@ -1761,6 +1885,9 @@ public partial class GunScenarioSystem : SystemBase
     int m_Resp0, m_Cash0, m_Taken0;
     int m_PkgId, m_Pkg0;
     int m_Res0, m_Near0;
+    float3 m_SprayAt; byte m_SpraySeq0; int m_Sprays0; bool m_SprayOk;   // pay_spray
+    int m_ShopItem, m_Sold0, m_Opens0, m_Buys0;   // gun_shop (#22)
+    Entity m_Shop;
     Entity m_Pick;
     Entity m_Wreck;                       // car_wreck
     int m_Removed0;

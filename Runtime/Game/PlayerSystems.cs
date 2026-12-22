@@ -593,7 +593,11 @@ public partial class ClientInputSystem : SystemBase
         var vi = new VehicleInput();
         if (m_Bot != null) m_Bot.Think(em, player, seated, seat.Car, nt.ServerTick.IsValid ? nt.ServerTick.TickIndexForValidTick : 0, ref ci, ref vi);
         else if (DeckBench.Active) DeckBench.Steer(em, player, ref ci);
-        else if (!Suppressed) ReadDevices(seated, ref ci, ref vi);
+        else if (!Suppressed)
+        {
+            ReadDevices(seated, ref ci, ref vi);
+            if (World.GetExistingSystemManaged<ShopClientSystem>() is { Near: true }) ci.Interact = default;   // F at a gun shop opens the shop, not a car door (#22)
+        }
 
         // aim, view and the selected gun ride along with every command (the server needs no camera)
         if (m_Bot == null)

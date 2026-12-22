@@ -144,6 +144,7 @@ public partial class GameSetupSystem : SystemBase
             WeaponPickup = AmmoRules.MakePrefab(em),
             Bike = MakeVehicle(em, VehicleRows.Bike, VehicleType.Bike, "Bike"),
             Boat = MakeVehicle(em, VehicleRows.Boat, VehicleType.Boat, "Boat"),
+            Shop = ShopRules.MakePrefab(em),
         };
         em.CreateSingleton(prefabs);
 #if UNITY_EDITOR || NETCODE_DEBUG // netcode's metrics types exist only there
@@ -175,6 +176,7 @@ public partial class GameSetupSystem : SystemBase
         em.AddComponentData(e, new Cash());                            // game loop (GameLoop.cs): money, mission, busted
         em.AddComponentData(e, new MissionState());
         em.AddComponentData(e, new PackageState());                    // hidden packages collected (Packages.cs)
+        em.AddComponentData(e, new SprayState());                      // spray garage stop timer and last result (Spray.cs, #23)
         em.AddComponentData(e, new PlayerFate());
         em.AddComponentData(e, new Dissonance.Integrations.NetcodeForEntities.VoiceRouting());   // voice rooms (proximity bucket, phone, radio)
         em.AddComponentData(e, new CommandDataInterpolationDelay());   // lag compensation needs the client's delay

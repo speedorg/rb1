@@ -141,6 +141,7 @@ public struct GamePrefabs : IComponentData
     public bool UseRccSedanForPlayerCars; // server spawn choice; the spawned ghost type selects the row on clients
     public Entity Bike, Boat;   // first drafts (VehicleTypes.cs)
     public Entity WeaponPickup;   // gun / ammo pickups (#16, Ammo.cs)
+    public Entity Shop;           // gun shop markers (#22, Shop.cs)
 }
 
 /// Gameplay tuning (console: tune <name> <value>; saved to tuning.json).
