@@ -1,4 +1,10 @@
+# Only code reaches the reviewer, once per pull request.
 reviews:
+  profile: chill
+  poem: false
+  sequence_diagrams: false
+  path_filters: ["**/*.cs"]
   auto_review:
     enabled: true
+    auto_incremental_review: false   # ask for another review with a comment
     base_branches: [".*"]
