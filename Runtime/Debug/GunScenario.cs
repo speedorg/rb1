@@ -142,6 +142,7 @@ public partial class GunScenarioSystem : SystemBase
         "ammo_pickup",
         "pay_spray",
         "gun_shop",
+        "car_radio",
     };   // one beat per line: tickets add lines, never edit one shared line
     readonly List<(string name, string result, string note)> m_Out = new();
     readonly Dictionary<int, GunWantRpc> m_Want = new(), m_Sent = new();
@@ -185,7 +186,7 @@ public partial class GunScenarioSystem : SystemBase
         uint tick = SystemAPI.GetSingleton<NetworkTime>().ServerTick.TickIndexForValidTick;
         if (m_Start < 0) m_Start = UnityEngine.Time.realtimeSinceStartup;
         float elapsed = UnityEngine.Time.realtimeSinceStartup - m_Start;
-        if (elapsed > ViceArgs.Warmup + 600f) { Finish("timeout"); return; }   // 33 beats needed ~210 s; 42+ ran past 330 s (gun_shop, last, timed out on the Mac full run)
+        if (elapsed > ViceArgs.Warmup + 900f) { Finish("timeout"); return; }   // 33 beats needed ~210 s; 42+ ran past 330 s, 46 (car_radio with a passenger, last) past 600 s on TV
         if (m_Beat < 0)
         {
             if (elapsed < ViceArgs.Warmup) return;
@@ -857,6 +858,94 @@ public partial class GunScenarioSystem : SystemBase
                 }
                 else if (m_Step == 9 && t > 135 && (Ladder3.PlayerCompared > 150 || t > 1500))   // hold until the run has its >100 player compares (a single-beat plan is short)
                 { ParkCar(); Close(m_Ok, m_Note + $" | out {ca.Seated == 0}"); }
+                break;
+            }
+            case "car_radio":          // A on foot beside its car presses F, the radio key once, F again: A's client radio plays station 1
+            {                          // within 1 s of sitting down (HUD names it), station 2 after the key, 0 sources 1 s after getting out;
+                var ca = em.GetComponentData<ThirdPersonCharacterControl>(A);   // B's client plays no radio. note = "R<n> <step>: <measured> [ok|FAIL]"
+                var ra = ClientRadio(m_NidA); var rb = ClientRadio(m_NidB);
+                if (ra == null || rb == null) { Close(false, $"no CarRadioSystem in A's ({ra != null}) or B's ({rb != null}) client world"); break; }
+                float now = UnityEngine.Time.realtimeSinceStartup;
+                if (m_Step == 0)
+                {
+                    Place(8f); AimAt(GunSlot.Fists, 0, 0);
+                    float3 pa = em.GetComponentData<LocalTransform>(A).Position; float bd = 1e9f; m_Car = Entity.Null;
+                    foreach (var (cx, vc, ce) in SystemAPI.Query<RefRO<LocalTransform>, RefRO<ViceCar>>().WithAll<CarRadioState>().WithEntityAccess())   // a car (bikes and boats have no radio)
+                        if (vc.ValueRO.Driver == Entity.Null && vc.ValueRO.Passenger == Entity.Null && math.distance(cx.ValueRO.Position, pa) < bd) { bd = math.distance(cx.ValueRO.Position, pa); m_Car = ce; }
+                    if (m_Car == Entity.Null) { Close(false, "R1 start: no free car [FAIL]"); break; }
+                    ParkCar();
+                    var c = em.GetComponentData<LocalTransform>(m_Car);
+                    Teleport(A, c.Position + new float3(-3f, 0.2f - Lanes.CarRide, -1f), new float3(0, 0, 1));
+                    Teleport(B, c.Position + new float3(8f, 0.2f - Lanes.CarRide, -10f), new float3(0, 0, 1));
+                    m_Note = ""; m_RadioB = 0; Step(tick);
+                }
+                else if (m_Step == 1 && t > 45)
+                {
+                    float gap = math.distance(em.GetComponentData<LocalTransform>(A).Position.xz, em.GetComponentData<LocalTransform>(m_Car).Position.xz);
+                    bool foot = ca.Seated == 0 && em.GetComponentData<ViceCar>(m_Car).Driver == Entity.Null;
+                    RadioStep(ref m_Ok, true, $"R1 start (CharLab): A on foot {foot}, {gap:0.0} m beside its car, A's radio sources playing {ra.SourcesPlaying}, stations {ra.StationCount}", foot && gap < 6f && ra.SourcesPlaying == 0 && ra.StationCount == 3);
+                    m_Presses = ra.Presses;
+                    var w = m_Want[m_NidA]; w.Interacts++; m_Want[m_NidA] = w; Step(tick);   // F: get in
+                }
+                else if (m_Step == 2)
+                {
+                    m_RadioB = math.max(m_RadioB, rb.SourcesPlaying);
+                    if (ca.Seated != 0 && em.GetComponentData<ViceCar>(m_Car).Driver == A) { m_T0 = now; m_Seat0 = ca.SeatSide; Step(tick); }
+                    else if (t > 240) { RadioStep(ref m_Ok, false, "R2 press F: A never sat in the car", false); Close(false, m_Note); }
+                }
+                else if (m_Step == 3)              // A sits (server); poll A's client radio each frame for up to 1 s
+                {
+                    m_RadioB = math.max(m_RadioB, rb.SourcesPlaying);
+                    double dt = now - m_T0;
+                    string hud = CarRadio.HudLine(ra.World), name1 = CarRadio.Table != null && CarRadio.Table.Stations.Length > 0 ? CarRadio.Table.Stations[0].Name : null;
+                    bool on = ra.Station == 0 && ra.Playing && ra.InPlaylist(0, ra.Clip) && hud != null && hud == name1;
+                    if (on || dt > 1.0)
+                    {
+                        RadioStep(ref m_Ok, false, $"R2 sit: station {ra.Station + 1} '{hud}' playing {ra.Playing} clip {(ra.Clip != null ? ra.Clip.name : "-")} at {(ra.Source != null ? ra.Source.time : -1f):0.0} s, {dt:0.00} s after sitting down", on && dt <= 1.0);
+                        Step(tick);
+                    }
+                }
+                else if (m_Step == 4 && t > 30) { ra.PressRadioKey(); Step(tick); }   // the radio key once (what N / pad LB queue)
+                else if (m_Step == 5 && t > 20 && (ra.Station == 1 || t > 180))   // the press goes to the server and back
+                {
+                    m_RadioB = math.max(m_RadioB, rb.SourcesPlaying);
+                    string hud = CarRadio.HudLine(ra.World), name2 = CarRadio.Table.Stations[1].Name;
+                    bool seat = ca.Seated != 0 && ca.SeatSide == m_Seat0 && em.GetComponentData<ViceCar>(m_Car).Driver == A;
+                    RadioStep(ref m_Ok, false, $"R3 radio key: presses {ra.Presses - m_Presses}, server car station {em.GetComponentData<CarRadioState>(m_Car).Index + 1} changes {CarRadioServerSystem.Changes} after {t} ticks, station {ra.Station + 1} '{hud}' playing {ra.Playing} clip {(ra.Clip != null ? ra.Clip.name : "-")}, seat kept {seat}",
+                        ra.Presses - m_Presses == 1 && ra.Station == 1 && ra.Playing && ra.InPlaylist(1, ra.Clip) && hud == name2 && seat);
+                    // B gets in as the passenger: the car's station, the same song at the same spot (the radio belongs to the car)
+                    var c = em.GetComponentData<LocalTransform>(m_Car);
+                    float3 f = math.rotate(c.Rotation, new float3(0, 0, 1)); f.y = 0; f = math.normalizesafe(f);
+                    Teleport(B, c.Position + math.rotate(quaternion.LookRotationSafe(f, math.up()), new float3(2.6f, 0, -0.5f)) + new float3(0, 0.2f - Lanes.CarRide, 0), f);
+                    m_SeenB = false; Step(tick);
+                }
+                else if (m_Step == 6 && t > 45 && !m_SeenB) { var wb = m_Want[m_NidB]; wb.Passengers++; m_Want[m_NidB] = wb; m_SeenB = true; m_StepTick = tick; }
+                else if (m_Step == 6 && m_SeenB && t > 20 && ((rb.Seated && rb.Playing && rb.Station == ra.Station) || t > 400))
+                {
+                    float dt = ra.Source != null && rb.Source != null ? math.abs(ra.Source.time - rb.Source.time) : 99f;
+                    bool same = rb.Seated && rb.Station == ra.Station && rb.Playing && rb.Clip == ra.Clip && dt < 0.5f;
+                    RadioStep(ref m_Ok, false, $"R3b B in the same car: seated {rb.Seated}, B station {rb.Station + 1} A station {ra.Station + 1}, B clip {(rb.Clip != null ? rb.Clip.name : "-")} A clip {(ra.Clip != null ? ra.Clip.name : "-")}, {dt:0.00} s apart", same);
+                    m_SeenB = false; Step(tick);
+                }
+                else if (m_Step == 7 && !m_SeenB && t > 60) { var wb = m_Want[m_NidB]; wb.Interacts++; m_Want[m_NidB] = wb; m_SeenB = true; m_StepTick = tick; }   // B gets out, past the exit grace
+                else if (m_Step == 7 && m_SeenB && ((!rb.Seated && em.GetComponentData<ThirdPersonCharacterControl>(B).Act == 0 && t > 30) || t > 300))
+                {
+                    m_RadioB = 0;   // R5 from here: B on foot again plays nothing
+                    var w = m_Want[m_NidA]; w.Interacts++; m_Want[m_NidA] = w; Step(tick);   // F: A gets out
+                }
+                else if (m_Step == 8)
+                {
+                    m_RadioB = math.max(m_RadioB, rb.SourcesPlaying);
+                    if (ca.Seated == 0) { m_T0 = now; Step(tick); }
+                    else if (t > 240) { RadioStep(ref m_Ok, false, "R4 press F: A never got out", false); Close(false, m_Note); }
+                }
+                else if (m_Step == 9 && now - m_T0 >= 1.0)
+                {
+                    m_RadioB = math.max(m_RadioB, rb.SourcesPlaying);
+                    RadioStep(ref m_Ok, false, $"R4 out: {now - m_T0:0.00} s after leaving, A's radio sources playing {ra.SourcesPlaying}, HUD '{CarRadio.HudLine(ra.World) ?? "none"}'", ra.SourcesPlaying == 0 && CarRadio.HudLine(ra.World) == null);
+                    RadioStep(ref m_Ok, false, $"R5 B's client: radio sources playing at most {m_RadioB}, seated {rb.Seated}", m_RadioB == 0 && !rb.Seated);
+                    ParkCar(); Close(m_Ok, m_Note);
+                }
                 break;
             }
             case "hidden_package":     // A 3 m from a gameloop.json package spot in the lab walks over it: A's cash +25 (the server rule)
@@ -1997,6 +2086,30 @@ public partial class GunScenarioSystem : SystemBase
         string line = what + (pass ? " [ok]" : " [FAIL]");
         m_Note = string.IsNullOrEmpty(m_Note) ? line : m_Note + " | " + line;
         Debug.Log("[Vice] CHARNET sound_cues " + line);
+    }
+
+    int m_RadioB; byte m_Seat0; bool m_SeenB;
+    /// car_radio: one play-step observation into the note and the log, its check folded into ok.
+    void RadioStep(ref bool ok, bool first, string what, bool pass)
+    {
+        if (first) ok = true;
+        ok &= pass;
+        string line = what + (pass ? " [ok]" : " [FAIL]");
+        m_Note = string.IsNullOrEmpty(m_Note) ? line : m_Note + " | " + line;
+        Debug.Log("[Vice] CHARNET car_radio " + line);
+    }
+
+    /// The CarRadioSystem of the client world whose connection has this network id (in-process clients).
+    static CarRadioSystem ClientRadio(int nid)
+    {
+        foreach (var w in World.All)
+        {
+            if (!w.IsCreated || !w.IsClient() || w.IsThinClient()) continue;
+            using var q = w.EntityManager.CreateEntityQuery(ComponentType.ReadOnly<NetworkId>());
+            if (q.CalculateEntityCount() != 1 || q.GetSingleton<NetworkId>().Value != nid) continue;
+            return w.GetExistingSystemManaged<CarRadioSystem>();
+        }
+        return null;
     }
 
     /// The SoundSystem of the client world whose connection has this network id (in-process clients).

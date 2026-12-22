@@ -329,10 +329,24 @@ public partial class ViceCamera : MonoBehaviour
         return best;
     }
 
+    /// The client world the screen shows: with several in-process clients, the one with the lowest NetworkId (player 1;
+    /// World.All order follows connection order, which races), else the first client world.
     public static World ClientWorld()
     {
+        if (s_ClientFrame == Time.frameCount && s_Client != null && s_Client.IsCreated) return s_Client;
+        World first = null, best = null; int bestId = int.MaxValue;
         foreach (var w in World.All)
-            if (w.IsCreated && w.IsClient()) return w;
-        return null;
+        {
+            if (!w.IsCreated || !w.IsClient()) continue;
+            first ??= w;
+            using var q = w.EntityManager.CreateEntityQuery(ComponentType.ReadOnly<NetworkId>());
+            if (q.CalculateEntityCount() != 1) continue;
+            int id = q.GetSingleton<NetworkId>().Value;
+            if (id < bestId) { bestId = id; best = w; }
+        }
+        s_Client = best ?? first; s_ClientFrame = Time.frameCount;
+        return s_Client;
     }
+    [NoAutoStaticsCleanup] static World s_Client;   // a reference only (AutoStaticsCleanup would Dispose the world); stale ones fail IsCreated
+    [AutoStaticsCleanup] static int s_ClientFrame = -1;
 }
