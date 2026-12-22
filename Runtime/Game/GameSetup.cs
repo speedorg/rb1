@@ -214,6 +214,7 @@ public partial class GameSetupSystem : SystemBase
         em.AddBuffer<InputBufferData<VehicleInput>>(e);
         em.AddComponentData(e, new ViceCar());
         em.AddComponentData(e, new DamageNet());
+        em.AddComponentData(e, new CarRadioState());   // the car's radio station (#41), replicated
         GhostPrefabCreation.ConvertToGhostPrefab(em, e, new GhostPrefabCreation.Config
         {
             Name = name, Importance = 150, SupportedGhostModes = GhostModeMask.All,

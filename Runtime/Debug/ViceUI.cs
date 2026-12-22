@@ -14,7 +14,7 @@ public partial class ViceUI : MonoBehaviour
 {
     UIDocument m_Doc;
     HudComposition m_Hud;
-    HudTextWidget m_Speed, m_Health, m_Wanted, m_Money, m_Objective, m_Packages;
+    HudTextWidget m_Speed, m_Health, m_Wanted, m_Money, m_Objective, m_Packages, m_Radio;
     VisualElement m_Console, m_Cross;
     Label m_Banner;
     float m_BannerUntil;
@@ -65,6 +65,8 @@ public partial class ViceUI : MonoBehaviour
         m_Hud.Mount("money", HudRegions.TopRight, 1, m_Money.View);
         m_Packages = HudBuiltIns.Status();
         m_Hud.Mount("packages", HudRegions.TopRight, 2, m_Packages.View);
+        m_Radio = HudBuiltIns.Status();                                    // car radio station while seated (CarRadio.cs, #41)
+        m_Hud.Mount("radio", HudRegions.TopRight, 3, m_Radio.View);
         m_Objective = HudBuiltIns.Objective();
         m_Hud.Mount("objective", HudRegions.TopCenter, 0, m_Objective.View);
         // GTA's big centre words: WASTED, BUSTED, MISSION PASSED
@@ -196,6 +198,9 @@ public partial class ViceUI : MonoBehaviour
         string pkg = me ? GameLoopHud.PackageLine(w) : null;   // "Package 3/20" once the first is found (Packages.cs)
         m_Packages.Set("", pkg ?? "");
         m_Packages.View.style.display = pkg != null ? DisplayStyle.Flex : DisplayStyle.None;
+        string radio = CarRadio.HudLine(w);                    // "Vice FM" / "Off" in a car, null on foot
+        m_Radio.Set("RADIO", radio ?? "");
+        m_Radio.View.style.display = radio != null ? DisplayStyle.Flex : DisplayStyle.None;
         var data = GameLoopData.Get;
         if (me && ms.Id != 0 && ms.Id <= data.missions.Length && ms.Step < data.missions[ms.Id - 1].steps.Length)
         {
