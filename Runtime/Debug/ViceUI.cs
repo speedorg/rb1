@@ -22,6 +22,8 @@ public partial class ViceUI : MonoBehaviour
     float m_BannerUntil;
     byte m_MissionSeq;
     bool m_SeqKnown;
+    byte m_SpraySeq;
+    bool m_SprayKnown;
     ScrollView m_Log;
     TextField m_Input;
     int m_LogCount = -1, m_Hist = -1;
@@ -104,11 +106,13 @@ public partial class ViceUI : MonoBehaviour
         vice.Add(m_Map);
         vice.Add(m_Console);
         BuildPause(vice);
+        BuildShop(vice);                             // gun shop list (#22, ViceUI.Shop.cs)
         MapOpen = false;
         SetConsole(false);
     }
 
-    void OnDisable() { m_Hud?.Dispose(); m_Hud = null; ConsoleOpen = false; PauseOpen = false; MapOpen = false; ClientInputSystem.Suppressed = false; }
+    void OnDisable() { m_Hud?.Dispose(); m_Hud = null; ConsoleOpen = false; PauseOpen = false; MapOpen = false; ShopOpen = false; ClientInputSystem.Suppressed = false;
+        StopPokeKeyboard(); m_PokeItem = -1; m_PokeHeld = Key.None; }
 
     public void SetConsole(bool open)
     {
@@ -140,8 +144,10 @@ public partial class ViceUI : MonoBehaviour
 
     void Update()
     {
+        ShopPokeKeys();                                                        // net check only: presses the shop keys (#22)
         var kb = Keyboard.current;
         if (kb != null && (kb.backquoteKey.wasPressedThisFrame || kb.f1Key.wasPressedThisFrame)) SetConsole(!ConsoleOpen);
+        ShopKeys(kb);                                                          // F at a gun shop (#22)
         PauseKeys(kb);                                                         // Esc: console first, then the pause panel
         if (ConsoleOpen && m_LogCount != ViceConsole.Log.Count) RefreshLog();
         UpdateMapInput(kb);
@@ -203,6 +209,12 @@ public partial class ViceUI : MonoBehaviour
         {
             if (m_SeqKnown && ms.Result != 0) { m_Banner.text = ms.Result == 1 ? $"MISSION PASSED!\n${ms.Reward}" : "MISSION FAILED!"; m_BannerUntil = Time.time + 4f; }
             m_MissionSeq = ms.Seq; m_SeqKnown = true;
+        }
+        if (me)   // spray garage result once per change (Spray.cs, #23): "RESPRAYED", "Need $100", seen
+        {
+            var sp = GameLoopHud.LocalSpray(w.EntityManager);
+            if (m_SprayKnown && sp.Seq != m_SpraySeq && SprayRules.Banner(sp.Result, GameLoopData.Get.sprayCost) is string sb) { m_Banner.text = sb; m_BannerUntil = Time.time + 3f; }
+            m_SpraySeq = sp.Seq; m_SprayKnown = true;
         }
         string fateText = me && dead ? "WASTED" : me && fate.Kind == 2 ? "BUSTED" : null;
         if (fateText != null) { m_Banner.text = fateText; m_BannerUntil = Time.time + 0.5f; }
